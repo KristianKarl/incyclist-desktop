@@ -168,7 +168,7 @@ class IncyclistApp
         // This method will be called when Electron has finished
         // initialization and is ready to create browser windows.
         // Some APIs can only be used after this event occurs.
-        app.whenReady().then( ()=> { this.onReady()})
+        app.whenReady().then( ()=> this.onReady()).catch( err => this.logError('onReady',err))
 
         // Quit when all windows are closed.
         app.on('window-all-closed', ()=> this.onWindowAllClosed())
@@ -192,7 +192,7 @@ class IncyclistApp
         await SecretsFeature.getInstance().init({ timeout: 5000 })
         initFeaturesApp( {logger:this.logger} )
         this.windowManager.showLoadingWindow()
-        this.checkForUpdates()
+        this.checkForUpdates()?.catch( err => this.logError('checkForUpdates',err))
 
     }
 
@@ -227,16 +227,23 @@ class IncyclistApp
             await sleep(50000)
         }
 
+        const loadApp = ()=> {
+            this.windowManager.setLoading()
+            this.windowManager.createMainWindow()
+        }
+
         const checkResult = await updateChecker.checkForUpdates()
-        if (checkResult.available) {
+
+        // the update can fail while the web bundle check is still running, i.e. before we get here
+        if (checkResult.available && !updateChecker.updateFailed) {
             this.logger.logEvent( {message:'update check done', available:true})
             this.windowManager.setUpdating()
-            updateChecker.once('app-relaunch', ()=>{ this.quit()})
+            updateChecker.once('app-relaunch', ()=>{ this.quitSafely()})
+            updateChecker.once('app-update-failed', loadApp)
         }
         else {
             this.logger.logEvent( {message:'update check done', available:checkResult.available, isTimeout:checkResult.timeout})
-            this.windowManager.setLoading()
-            this.windowManager.createMainWindow()
+            loadApp()
         }
 
     }
@@ -438,7 +445,7 @@ class IncyclistApp
 
         // Route through our own quit() rather than calling app.quit() directly, so
         // this shares the same re-entrancy guard and watchdog as every other quit path.
-        this.quit();
+        this.quitSafely();
     }
 
 
@@ -474,7 +481,7 @@ class IncyclistApp
         try {
             await this.restAdapter?.flush();
         } catch  {}
-        this.quit();
+        this.quitSafely();
 
     }
 
@@ -486,6 +493,15 @@ class IncyclistApp
         // quit() has already run its flush/cleanup (either directly, or via
         // onBeforeQuit re-triggering it), so this is Electron's native quit sequence
         // completing - let it terminate the app normally.
+    }
+
+    logError(fn,err) {
+        this.logger.logEvent({message:'Error',fn,error:err?.message,stack:err?.stack})
+    }
+
+    // for callers that cannot await quit()
+    quitSafely() {
+        this.quit()?.catch( err => this.logError('quit',err))
     }
 
     async quit() {
@@ -574,7 +590,7 @@ class IncyclistApp
 
     onAppQuit() {
         this.logger.logEvent({message:'incyclist event',event:'app-quit'});
-        this.quit();
+        this.quitSafely();
     }
 
     onAppBroadcast(event,args) {

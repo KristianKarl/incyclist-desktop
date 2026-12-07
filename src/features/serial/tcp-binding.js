@@ -67,7 +67,8 @@ function getSubnets() {
             ...a,
             ...networkInterfaces()[key]
         ], [])
-        .filter(iface => iface.family === 'IPv4' && !iface.internal && iface.netmask === '255.255.255.0')
+        // a netmask to select /24 networks, not an address that is connected to
+        .filter(iface => iface.family === 'IPv4' && !iface.internal && iface.netmask === '255.255.255.0') // NOSONAR
         .map(iface => {
             const parts = iface.address.split('.')
             return `${parts[0]}.${parts[1]}.${parts[2]}`
@@ -131,7 +132,9 @@ class TCPPortBinding {
     }
 
     onClose() {
-        this.close()
+        this.close().catch(err => {
+            this.logger.logEvent({ message: 'Port Error', fn: 'onClose', error: err.message })
+        })
     }
 
     async close() {
@@ -221,7 +224,9 @@ class TCPPortBinding {
                 }
             }
 
-            run()
+            run().catch(err => {
+                this.logger.logEvent({ message: 'Port Error', fn: 'write', error: err.message })
+            })
         })
 
         return this.writeOperation

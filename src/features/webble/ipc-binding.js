@@ -21,7 +21,7 @@ const FITNESS_SERVICE_UUIDS = [
 function toFullUUID(uuid) {
     let u = uuid.toLowerCase()
     if (u.startsWith('0x')) u = u.slice(2)
-    u = u.replace(/-/g, '')
+    u = u.replaceAll('-', '')
     if (u.length === 4) return `0000${u}-0000-1000-8000-00805f9b34fb`
     if (u.length === 8) return `${u}-0000-1000-8000-00805f9b34fb`
     if (u.length === 32) return `${u.slice(0, 8)}-${u.slice(8, 12)}-${u.slice(12, 16)}-${u.slice(16, 20)}-${u.slice(20)}`
@@ -188,7 +188,9 @@ class WebBleIpcBinding extends EventEmitter {
         // Probe previously-approved devices (getDevices needs no user gesture).
         // Warms the device-object cache so a later scan-loop approval of the same
         // physical device can skip the GATT probe.
-        this._discoverApprovedDevices()
+        this._discoverApprovedDevices().catch(err => {
+            this._log({ message: 'getDevices failed', error: err?.message })
+        })
     }
 
     async _discoverApprovedDevices() {

@@ -18,6 +18,52 @@ const TIMEOUT_WEB_CHECK = 1500
 const TIMEOUT_WEB_DOWNLOAD = 5000
 const TIMEOUT_APP_CHECK = 3000
 
+// The web bundle version is sent by the update server and becomes part of a folder name and a URL,
+// so only one of these labels or a semantic version is accepted
+const WEB_VERSION_LABELS = ['alpha','beta','debug','latest','snapshot','test']
+const VERSION_NUMBER = /^(0|[1-9]\d{0,8})$/
+
+const findLabel = (value) => WEB_VERSION_LABELS.find( label => label===value)
+
+// `count` dot separated numbers
+const parseNumbers = (value,count) => {
+    const parts = value.split('.')
+    if (parts.length!==count || !parts.every( part => VERSION_NUMBER.test(part)))
+        return
+    return parts.map(Number).join('.')
+}
+
+// label or label.number
+const parsePreRelease = (value) => {
+    const [name,...rest] = value.split('.')
+    const label = findLabel(name)
+    if (!label || rest.length===0)
+        return label
+
+    const number = parseNumbers(rest.join('.'),1)
+    return number===undefined ? undefined : `${label}.${number}`
+}
+
+// Returns the version rebuilt from known labels and numbers, so that no received text is passed on,
+// or undefined if the version is not valid. Accepted are the labels and MAJOR.MINOR.PATCH,
+// optionally followed by -label or -label.number
+const getSafeWebVersion = (version) => {
+    if (typeof version!=='string')
+        return
+
+    const label = findLabel(version)
+    if (label)
+        return label
+
+    const [core,...rest] = version.split('-')
+    const numbers = parseNumbers(core,3)
+    if (numbers===undefined || rest.length===0)
+        return numbers
+
+    const preRelease = parsePreRelease(rest.join('-'))
+    return preRelease===undefined ? undefined : `${numbers}-${preRelease}`
+}
+
 
 class AutoUpdate extends EventEmitter {
 
@@ -30,6 +76,7 @@ class AutoUpdate extends EventEmitter {
         this.settings = app.settings;
         this.loadingWindow = props.loadingWindow
         this.skipRequested = false;
+        this.updateFailed = false;
         const server = getServiceUrl('updates', this.settings);
         this.autoUpdater = UpdaterFactory.create(server,this.logger)
 
@@ -45,6 +92,10 @@ class AutoUpdate extends EventEmitter {
         return res[0].value
 
 
+    }
+
+    logError(fn,err) {
+        this.logger.logEvent({message:'Error',fn,error:err?.message,stack:err?.stack})
     }
 
     getAppTimeout() {
@@ -67,6 +118,9 @@ class AutoUpdate extends EventEmitter {
                     if (check===null)
                         done({available:false})
     
+                }).catch( err => {
+                    this.logger.logEvent({message:'app update check failed',error:err.message})
+                    done({available:false})
                 })
     
             })
@@ -125,6 +179,18 @@ class AutoUpdate extends EventEmitter {
 
 
 
+    onAppUpdateFailed(err) {
+        this.logger.logEvent( {message:'app update error',error:err?.message})
+
+        // if the user has skipped the update, the app is already being loaded
+        const skipped = this.skipRequested
+        this.skipUpdate()
+        this.updateFailed = true
+
+        if (!skipped)
+            this.emit('app-update-failed')
+    }
+
     updateAppForNextLaunch() {
         this.logger.logEvent ({message:'download app update for next launch' })
 
@@ -139,10 +205,7 @@ class AutoUpdate extends EventEmitter {
         if (this.autoUpdater) {
             this.autoUpdater.once('app-downloaded', ()=>{this.onAppUpdateDownloaded()})
             this.autoUpdater.once('app-quit-required', ()=>{ this.emit('app-relaunch')})
-            this.autoUpdater.once('error', ( err)=>{ 
-                this.logger.logEvent( {message:'app update error',error:err.message})
-                this.skipUpdate()
-            })
+            this.autoUpdater.once('app-error', (err)=>{ this.onAppUpdateFailed(err) })
         }
 
     }
@@ -190,7 +253,7 @@ class AutoUpdate extends EventEmitter {
             if (res.promise) {
                 res.promise.then(final=> {
                     if (final.available) {
-                        this.updateWebForNextLaunch(final.data)
+                        this.updateWebForNextLaunch(final.data)?.catch( err => this.logError('updateWebForNextLaunch',err))
                     }    
                 })
             }
@@ -203,8 +266,19 @@ class AutoUpdate extends EventEmitter {
         return res;
     }
 
+    hasValidWebVersion(data) {
+        const version = data?.reactVersion
+        if (version===undefined)
+            return false
+
+        const valid = getSafeWebVersion(version)!==undefined
+        if (!valid)
+            this.logger.logEvent({message:'web bundle update ignored',reason:'invalid version',version})
+        return valid
+    }
+
     async updateWebForNextLaunch(data, props={}) {
-        if ( data?.reactVersion===undefined) {
+        if ( !this.hasValidWebVersion(data)) {
             return; 
         }
 
@@ -241,7 +315,7 @@ class AutoUpdate extends EventEmitter {
     }
 
     async updateWebForCurrentLaunch(data) {
-        if ( data?.reactVersion===undefined) {
+        if ( !this.hasValidWebVersion(data)) {
             return; 
         }
 
@@ -267,9 +341,8 @@ class AutoUpdate extends EventEmitter {
             if (dlResult.timeout) {
                 download.then(res => {
                     const {bundle} = res;
-                    this.updateWebForNextLaunch(data,{bundle,tmpPath})
-                    return
-                })
+                    return this.updateWebForNextLaunch(data,{bundle,tmpPath})
+                }).catch( err => this.logError('updateWebForNextLaunch',err))
                 return;
             }
             else if (dlResult.error) {
@@ -335,9 +408,10 @@ class AutoUpdate extends EventEmitter {
         const appDir = AppInfo.getInstance().getAppDirectory()
 
         try {
-            let tmpPath = path.join(appDir,`./incyclist-${version}`)
+            const folder = `incyclist-${getSafeWebVersion(version)}`
+            let tmpPath = path.join(appDir,folder)
             if (fs.existsSync(tmpPath))
-                tmpPath = path.join(appDir,`./incyclist-${version}-${Date.now()}`)
+                tmpPath = path.join(appDir,`${folder}-${Date.now()}`)
             checkDir(tmpPath)
             return tmpPath;
         }
@@ -366,7 +440,7 @@ class AutoUpdate extends EventEmitter {
     async downloadWebBundle(data) {
       
 
-        let targetVersion = data.reactVersion;
+        let targetVersion = getSafeWebVersion(data.reactVersion);
         let updateServerUrl = getServiceUrl('updates', this.settings);
         let url = `${updateServerUrl}/download/react/${this.app.getName()}-${targetVersion}.zip`
         this.logger.logEvent({message:'react download request',url})

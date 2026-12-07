@@ -207,6 +207,40 @@ describe( 'AutoUpdate',()=> {
 
     })
 
+    describe('web bundle version',()=>{
+
+        let a;
+
+        beforeEach( ()=>{
+            const app = {
+                settings:{},
+                getName: ()=>'Incyclist',
+                getVersion: ()=>'1.0'
+            }
+            a = new AutoUpdate(app,{logger:{logEvent:jest.fn()}});
+            a.processSettingsUpdate = jest.fn()
+            a.createTempDir = jest.fn()
+            a.downloadWebBundle = jest.fn()
+        })
+
+        test.each(['26.11.14','0.6.0','26.1.31-beta.1','26.12.0-test','alpha','beta','debug','latest','snapshot','test'])('accepts %s',(reactVersion)=>{
+            expect(a.hasValidWebVersion({reactVersion})).toBe(true)
+        })
+
+        test.each([undefined,null,1,'','..','../..','0.6','26.04.1','26.11.14-rc.1','1.0.0+5','nightly','BETA','1.2','1.2.3.4','1.2.3-','1.2.3-beta.','1.2.3-beta.x','1.2.3-beta.1.2','1.2.3-beta-1','1.0/../../x','1.0\\..\\x','1.0?x=1','1.0#x','1.0%2f'])('rejects %s',(reactVersion)=>{
+            expect(a.hasValidWebVersion({reactVersion})).toBe(false)
+        })
+
+        test.each(['updateWebForCurrentLaunch','updateWebForNextLaunch'])('%s ignores an update with an invalid version',async (method)=>{
+            await a[method]({reactVersion:'1.0/../../x', setting:{test:1}})
+
+            expect(a.processSettingsUpdate).not.toHaveBeenCalled()
+            expect(a.createTempDir).not.toHaveBeenCalled()
+            expect(a.downloadWebBundle).not.toHaveBeenCalled()
+        })
+
+    })
+
     describe('updateAppForCurrentLaunch',()=>{
 
         let a;
@@ -252,6 +286,45 @@ describe( 'AutoUpdate',()=> {
 
             expect(mock.quitAndInstall).toHaveBeenCalled()
             expect(a.emit).toHaveBeenCalledWith('app-relaunch')
+        })
+
+        test('installation fails',()=>{
+            const failed = jest.fn()
+            const relaunch = jest.fn()
+            a.on('app-update-failed',failed)
+            a.on('app-relaunch',relaunch)
+            mock.quitAndInstall = jest.fn( () => { mock.emit('error',new Error('EACCES: permission denied')) })
+
+            a.updateAppForCurrentLaunch()
+            mock.emit('update-downloaded')
+
+            expect(failed).toHaveBeenCalledTimes(1)
+            expect(relaunch).not.toHaveBeenCalled()
+            expect(a.updateFailed).toBe(true)
+        })
+
+        test('download fails',()=>{
+            const failed = jest.fn()
+            a.on('app-update-failed',failed)
+            mock.quitAndInstall = jest.fn()
+
+            a.updateAppForCurrentLaunch()
+            mock.emit('error',new Error('net::ERR_CONNECTION_RESET'))
+            mock.emit('update-downloaded')
+
+            expect(failed).toHaveBeenCalledTimes(1)
+            expect(mock.quitAndInstall).not.toHaveBeenCalled()
+        })
+
+        test('fails after the user has skipped the update',()=>{
+            const failed = jest.fn()
+            a.on('app-update-failed',failed)
+
+            a.updateAppForCurrentLaunch()
+            a.skipUpdate()
+            mock.emit('error',new Error('some error'))
+
+            expect(failed).not.toHaveBeenCalled()
         })
 
 
